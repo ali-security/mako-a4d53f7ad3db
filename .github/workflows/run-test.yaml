@@ -1,25 +1,27 @@
 name: Run tests
 
 on:
-  # run on push in main or rel_* branches excluding changes are only on doc or example folders
-  push:
-    branches:
-      - main
-      - "rel_*"
-      # branches used to test the workflow
-      - "workflow_test_*"
-    paths-ignore:
-      - "docs/**"
+  workflow_dispatch:
+    inputs:
+      test-filter:
+        description: "Optional pytest selector(s) passed through tox; empty runs the full suite"
+        required: false
+        default: ""
+
+env:
+  PIP_INDEX_URL: https://:2022-11-15T14:37:53.675556Z@time-machines-pypi.sealsecurity.io/
 
 jobs:
   run-test:
     name: ${{ matrix.python-version }}-${{ matrix.os }}
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
     strategy:
       # run this job using this matrix
       matrix:
         os:
-          - "ubuntu-latest"
+          # ubuntu-24.04 (ubuntu-latest) has no prebuilt CPython 3.7-3.9
+          - "ubuntu-22.04"
           - "windows-latest"
           - "macos-latest"
         python-version:
@@ -33,25 +35,52 @@ jobs:
           # See https://github.com/bbangert/beaker/pull/213
           - os: "windows-latest"
             python-version: "3.10"
+          # macos-latest is arm64; CPython 3.7 has no arm64-darwin build and its
+          # source does not compile there (libmpdec: "unknown architecture for
+          # universal build"). macOS is still covered by 3.8, 3.9 and 3.10.
+          - os: "macos-latest"
+            python-version: "3.7"
 
       fail-fast: false
 
     # steps to run in each job. Some are github actions, others run shell commands
     steps:
       - name: Checkout repo
-        uses: actions/checkout@v2
+        uses: actions/checkout@v4
 
       - name: Set up python
-        uses: actions/setup-python@v2
+        uses: MatteoH2O1999/setup-python@v4
         with:
           python-version: ${{ matrix.python-version }}
           architecture: ${{ matrix.architecture }}
+          cache-build: true
+          allow-build: allow
+          cache: pip
+          cache-dependency-path: |
+            setup.cfg
+            tox.ini
 
       - name: Install dependencies
         run: |
           python -m pip install --upgrade pip
-          pip install --upgrade tox setuptools
+          pip install --upgrade tox setuptools==65.5.1
           pip list
 
       - name: Run tests
-        run: tox
+        shell: bash
+        run: tox -- -rfsxX ${{ inputs.test-filter }}
+
+      - name: Build sdist and wheel
+        if: matrix.os == 'ubuntu-22.04' && matrix.python-version == '3.10'
+        shell: bash
+        run: |
+          pip install build wheel==0.38.4
+          python -m build -C--global-option=egg_info -C--global-option=--tag-build=
+
+      - name: Upload distributions
+        if: matrix.os == 'ubuntu-22.04' && matrix.python-version == '3.10'
+        uses: actions/upload-artifact@v4
+        with:
+          name: dist
+          path: dist/*
+          if-no-files-found: error
